@@ -17,14 +17,20 @@ import { mapEventMarkets } from './markets.js';
 import { resolveFixture } from './resolve.js';
 import { logInfo, logWarning } from './util.js';
 
+const DEADLINE_MARGIN_MS = 60_000;
+
 await Actor.main(async () => {
   const input = (await Actor.getInput()) ?? {};
   const mode = resolveMode(input);
   const maxConcurrency = Number.isInteger(input.maxConcurrency) ? input.maxConcurrency : 5;
   const proxyInput = normalizeProxyConfiguration(input.proxyConfiguration ?? DEFAULT_PROXY_CONFIGURATION);
   const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
+  // A run killed at its timeout returns nothing, so retries stop early enough
+  // to push the dataset and OUTPUT.
+  const timeoutAt = Actor.getEnv().timeoutAt;
+  const deadline = timeoutAt ? timeoutAt.getTime() - DEADLINE_MARGIN_MS : null;
 
-  const context = { input, proxyConfiguration, maxConcurrency, log };
+  const context = { input, proxyConfiguration, maxConcurrency, log, deadline };
 
   if (mode === 'events') {
     await runEvents(context);
@@ -42,12 +48,12 @@ await Actor.main(async () => {
  * its clubs how -- and to verify the tournament ids in the catalog against a
  * live slate.
  */
-async function runEvents({ input, proxyConfiguration, log }) {
+async function runEvents({ input, proxyConfiguration, log, deadline }) {
   const { competitions, windowDays } = resolveEventsRun(input);
   const startedAt = new Date().toISOString();
 
   await Actor.setStatusMessage('Fetching SportyBet upcoming events');
-  const index = await fetchEventIndex({ sportId: SPORT_ID, proxyConfiguration, log });
+  const index = await fetchEventIndex({ sportId: SPORT_ID, proxyConfiguration, log, deadline });
 
   const horizonMillis = Date.now() + windowDays * 24 * 60 * 60 * 1000;
   const wantedKeys = new Set(competitions.map((competition) => competition.key));
@@ -108,13 +114,13 @@ async function runEvents({ input, proxyConfiguration, log }) {
  * "we could not find this match" and "we found it but the fetch failed" --
  * cleanly separated in the summary.
  */
-async function runOdds({ input, proxyConfiguration, maxConcurrency, log }) {
+async function runOdds({ input, proxyConfiguration, maxConcurrency, log, deadline }) {
   const fixtures = resolveFixtures(input);
   const matching = resolveMatchingOptions(input);
   const startedAt = new Date().toISOString();
 
   await Actor.setStatusMessage(`Resolving ${fixtures.length} fixture(s) against SportyBet`);
-  const index = await fetchEventIndex({ sportId: SPORT_ID, proxyConfiguration, log });
+  const index = await fetchEventIndex({ sportId: SPORT_ID, proxyConfiguration, log, deadline });
 
   if (!index.events.length) {
     // Without an index nothing can resolve, and emitting a full set of
@@ -156,7 +162,7 @@ async function runOdds({ input, proxyConfiguration, maxConcurrency, log }) {
 
     const eventId = resolution.event.eventId;
     try {
-      const event = await fetchEvent(eventId, { proxyConfiguration, log });
+      const event = await fetchEvent(eventId, { proxyConfiguration, log, deadline });
       const quotes = mapEventMarkets(event?.markets);
       const capturedAt = new Date().toISOString();
 

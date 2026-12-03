@@ -108,7 +108,7 @@ test('win either half takes only the Yes side of each team market', () => {
   assert.deepEqual(away.map((quote) => quote.selection), [SELECTION.AWAY]);
 });
 
-test('goal range takes only the 2-4 and 3-5 bands from Multigoals', () => {
+test('goal range takes only the 2-4 band from Multigoals', () => {
   const quotes = mapMarket({
     id: '548',
     status: 0,
@@ -122,7 +122,7 @@ test('goal range takes only the 2-4 and 3-5 bands from Multigoals', () => {
 
   assert.deepEqual(
     quotes.map((quote) => [quote.selection, quote.price]),
-    [[SELECTION.GOALS_2_4, 1.4], [SELECTION.GOALS_3_5, 1.44]],
+    [[SELECTION.GOALS_2_4, 1.4]],
   );
 });
 

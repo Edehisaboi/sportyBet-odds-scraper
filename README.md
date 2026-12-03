@@ -60,6 +60,13 @@ match** — the caller asked about a specific fixture, and "not listed yet" or
 "needs a name alias" are answers it needs. A short dataset would be
 indistinguishable from a run that half failed.
 
+SportyBet rate-limits the per-event endpoint, answering HTTP 200 with a
+"Rate limit exceeded" bizCode. A limited request pauses every worker, backs
+off exponentially with jitter (2s doubling, capped at 30s, up to 6 attempts)
+and retries on a new proxy session, which on Apify datacenter proxies means a
+new IP. Retries stop 60s before the run's timeout (`ACTOR_TIMEOUT_AT`), so a
+run that stays limited still returns its priced rows; the rest carry `error`.
+
 ### `events`
 
 Lists what SportyBet is currently carrying. This is the diagnostic mode: use it
@@ -88,7 +95,7 @@ inside them (`"Over 2.5"`), while the ids do not move.
 | `btts` | `29` (GG/NG) | outcomes 74/76 |
 | `over_under_goals` | `18` | line from `total=` |
 | `team_total_goals` | `19` home, `20` away | line from `total=` |
-| `goal_range` | `548` (Multigoals) | outcomes 1736 (`2-4`), 1740 (`3-5`) |
+| `goal_range` | `548` (Multigoals) | outcome 1736 (`2-4`) |
 | `win_either_half` | `50` home, `51` away | Yes side only |
 | `first_half_result` | `60` | outcomes 1/2/3 |
 | `first_half_over_under` | `68` | line from `total=` |
@@ -107,8 +114,8 @@ Three of those are worth explaining:
 
 - **Goal range** comes from *Multigoals* (548), not from the market SportyBet
   actually labels "Goal Range" (25). Market 25 partitions goals into
-  0-1/2-3/4-6/7+, which contains neither band we price; 548 quotes every band,
-  including 2-4 and 3-5.
+  0-1/2-3/4-6/7+, which does not contain the 2-4 band we price; 548 quotes
+  every band.
 - **Win either half** is two separate yes/no markets. Only the Yes side maps.
   Taking a No as the other team's Yes would be wrong — both teams can fail to
   win a half.

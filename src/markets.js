@@ -45,7 +45,6 @@ export const SELECTION = Object.freeze({
   AWAY_OVER: 'away_over',
   AWAY_UNDER: 'away_under',
   GOALS_2_4: 'goals_2_4',
-  GOALS_3_5: 'goals_3_5',
 });
 
 // Sportradar outcome ids reused across every 1X2-shaped market.
@@ -85,12 +84,12 @@ export const MARKET_MAP = Object.freeze({
 
   // Goal range comes from "Multigoals" (548) rather than the market SportyBet
   // actually calls "Goal Range" (25). 25 is a partition into 0-1/2-3/4-6/7+,
-  // which contains neither of the two bands we price; 548 quotes every band
-  // including 2-4 and 3-5. Its outcome ids are bare integers with no meaning
-  // outside this market, so they are named explicitly.
+  // which does not contain the 2-4 band we price; 548 quotes every band. Its
+  // outcome ids are bare integers with no meaning outside this market, so they
+  // are named explicitly.
   548: {
     market: MARKET.GOAL_RANGE,
-    outcomes: { 1736: SELECTION.GOALS_2_4, 1740: SELECTION.GOALS_3_5 },
+    outcomes: { 1736: SELECTION.GOALS_2_4 },
   },
 
   // "Home/Away To Win Either Half" are two separate yes/no markets. Only the

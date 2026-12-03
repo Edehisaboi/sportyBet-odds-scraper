@@ -22,24 +22,54 @@ import { logWarning, sleep } from './util.js';
 export const API_BASE = 'https://www.sportybet.com/api/ng';
 export const SITE_REFERER = 'https://www.sportybet.com/ng/sport/football';
 
-const MAX_ATTEMPTS = 4;
+const MAX_ATTEMPTS = 6;
 const RETRY_BASE_DELAY_MS = 600;
+// Apify's rate-limit guidance: wait a random time in [delay, 2 * delay] and
+// double the delay on each repeat.
+const RATE_LIMIT_BASE_DELAY_MS = 2000;
+const RATE_LIMIT_MAX_DELAY_MS = 30000;
 // SportyBet answers 200 with a bizCode envelope rather than an HTTP error, so
 // success is a bizCode check, not a status check.
 const BIZ_CODE_OK = 10000;
 
+// Shared by every in-flight request: SportyBet warns that requests made while
+// limited extend the block, so one limited request holds back all workers.
+let pausedUntil = 0;
+
 export class SportyBetApiError extends Error {
-  constructor(message, { statusCode, bizCode, path } = {}) {
+  constructor(message, { statusCode, bizCode, path, rateLimited = false } = {}) {
     super(message);
     this.name = 'SportyBetApiError';
     this.statusCode = statusCode;
     this.bizCode = bizCode;
     this.path = path;
+    this.rateLimited = rateLimited;
   }
 }
 
 function isRetryableStatus(statusCode) {
   return statusCode === 0 || statusCode === 408 || statusCode === 429 || statusCode >= 500;
+}
+
+// The limit arrives as HTTP 200 with a bizCode whose only stable marker is its
+// message ("Rate limit exceeded. Please try again later.").
+export function isRateLimited(statusCode, message) {
+  return statusCode === 429 || /rate limit|too many requests/i.test(String(message ?? ''));
+}
+
+export function rateLimitDelayMs(hit, random = Math.random) {
+  const delay = Math.min(RATE_LIMIT_BASE_DELAY_MS * 2 ** hit, RATE_LIMIT_MAX_DELAY_MS);
+  return Math.round(delay * (1 + random()));
+}
+
+// Apify datacenter proxies pin a session id to one IP for 26 hours, so a
+// limited request only reaches a fresh IP under a new session id.
+function proxySessionId(sessionId, rotation) {
+  if (!sessionId) return undefined;
+  // Apify proxy session ids must match /^[\w.~]+$/, so hyphens and colons --
+  // both of which appear in Sportradar ids -- have to go.
+  const base = `sb_${String(sessionId).replace(/[^\w.~]/g, '')}`;
+  return rotation ? `${base}_r${rotation}` : base;
 }
 
 /**
@@ -48,23 +78,37 @@ function isRetryableStatus(statusCode) {
  * `sessionId` pins a proxy session so the requests making up one logical unit
  * of work (a fixture's index lookup and its odds fetch) leave from the same IP,
  * which is what a rate limiter expects to see.
+ *
+ * `deadline` (epoch millis) stops retrying once a wait would outlast it, so a
+ * run that stays limited still finishes and returns what it priced.
  */
 export async function apiGet(path, options = {}) {
-  const { proxyConfiguration, sessionId, log, timeoutMs = 30000 } = options;
+  const {
+    proxyConfiguration, sessionId, log, timeoutMs = 30000, deadline = null,
+    request = gotScraping, wait = sleep,
+  } = options;
   const url = `${API_BASE}/${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 
   let lastError = null;
+  let rateLimitHits = 0;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-    // Apify proxy session ids must match /^[\w.~]+$/, so hyphens and colons --
-    // both of which appear in Sportradar ids -- have to go.
-    const proxySession = sessionId ? `sb_${String(sessionId).replace(/[^\w.~]/g, '')}` : undefined;
+    const pause = pausedUntil - Date.now();
+    if (pause > 0) {
+      if (deadline !== null && pausedUntil > deadline) {
+        lastError ??= new SportyBetApiError(`Rate limited past the run deadline: ${path}`, { path, rateLimited: true });
+        break;
+      }
+      await wait(pause);
+    }
+
+    const proxySession = proxySessionId(sessionId, rateLimitHits);
     const proxyUrl = proxyConfiguration?.newUrl
       ? await proxyConfiguration.newUrl(proxySession)
       : undefined;
 
     try {
-      const response = await gotScraping({
+      const response = await request({
         url,
         proxyUrl,
         responseType: 'text',
@@ -82,7 +126,9 @@ export async function apiGet(path, options = {}) {
       const body = typeof response === 'string' ? response : response.body;
 
       if (isRetryableStatus(statusCode)) {
-        lastError = new SportyBetApiError(`HTTP ${statusCode}`, { statusCode, path });
+        lastError = new SportyBetApiError(`HTTP ${statusCode}`, {
+          statusCode, path, rateLimited: isRateLimited(statusCode),
+        });
       } else if (statusCode >= 400) {
         // A 4xx that is not rate limiting is a bad request, and repeating it
         // will not fix it.
@@ -99,12 +145,16 @@ export async function apiGet(path, options = {}) {
 
         if (payload) {
           if (Number(payload.bizCode) !== BIZ_CODE_OK) {
-            throw new SportyBetApiError(
-              `SportyBet rejected ${path}: ${payload.message || payload.innerMsg || payload.bizCode}`,
-              { statusCode, bizCode: payload.bizCode, path },
+            const reason = payload.message || payload.innerMsg || payload.bizCode;
+            const rejection = new SportyBetApiError(
+              `SportyBet rejected ${path}: ${reason}`,
+              { statusCode, bizCode: payload.bizCode, path, rateLimited: isRateLimited(statusCode, reason) },
             );
+            if (!rejection.rateLimited) throw rejection;
+            lastError = rejection;
+          } else {
+            return payload.data;
           }
-          return payload.data;
         }
       }
     } catch (error) {
@@ -115,12 +165,24 @@ export async function apiGet(path, options = {}) {
       lastError = error;
     }
 
-    if (attempt < MAX_ATTEMPTS - 1) {
-      await sleep(RETRY_BASE_DELAY_MS * (attempt + 1));
+    if (attempt === MAX_ATTEMPTS - 1) break;
+
+    const delay = lastError?.rateLimited
+      ? rateLimitDelayMs(rateLimitHits)
+      : RETRY_BASE_DELAY_MS * (attempt + 1);
+    if (deadline !== null && Date.now() + delay > deadline) break;
+
+    if (lastError?.rateLimited) {
+      rateLimitHits += 1;
+      pausedUntil = Math.max(pausedUntil, Date.now() + delay);
+    } else {
+      await wait(delay);
     }
   }
 
-  logWarning(log, `SportyBet request failed after ${MAX_ATTEMPTS} attempts`, { path, message: lastError?.message });
+  logWarning(log, `SportyBet request gave up`, {
+    path, message: lastError?.message, rateLimited: Boolean(lastError?.rateLimited),
+  });
   throw lastError ?? new SportyBetApiError(`Could not fetch ${path}`, { path });
 }
 
