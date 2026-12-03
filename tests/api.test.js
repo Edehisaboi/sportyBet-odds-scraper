@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 
-import { apiGet, isRateLimited, rateLimitDelayMs } from '../src/api.js';
+import { apiGet, isRateLimited, rateLimitDelayMs, resetThrottle } from '../src/api.js';
+
+beforeEach(resetThrottle);
 
 const RATE_LIMITED = JSON.stringify({
   bizCode: 19000,
@@ -60,8 +62,22 @@ test('a non-rate-limit rejection is not retried', async () => {
   assert.equal(calls.length, 1);
 });
 
-// Earlier tests leave the shared pause set, so this one may give up before its
-// first request; either way it must not keep retrying.
+test('concurrent requests limited in one burst back off once, not once each', async () => {
+  const waits = [];
+  const wait = async (ms) => { waits.push(ms); };
+  const first = scripted([RATE_LIMITED, OK]);
+  const second = scripted([RATE_LIMITED, OK]);
+
+  await Promise.all([
+    apiGet('factsCenter/event?eventId=sr:match:4', { request: first.request, wait }),
+    apiGet('factsCenter/event?eventId=sr:match:5', { request: second.request, wait }),
+  ]);
+
+  // The shortest backoff band is [2000, 4000); a second bump would reach [4000, 8000).
+  assert.ok(waits.length > 0);
+  assert.ok(Math.max(...waits) < 4000, `waits ${waits}`);
+});
+
 test('retrying stops at the deadline and surfaces the rate limit', async () => {
   const { calls, request } = scripted([RATE_LIMITED]);
 
@@ -71,5 +87,5 @@ test('retrying stops at the deadline and surfaces the rate limit', async () => {
     }),
     (error) => error.rateLimited === true,
   );
-  assert.ok(calls.length <= 1);
+  assert.equal(calls.length, 1);
 });

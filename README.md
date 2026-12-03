@@ -61,10 +61,11 @@ match** — the caller asked about a specific fixture, and "not listed yet" or
 indistinguishable from a run that half failed.
 
 SportyBet rate-limits the per-event endpoint, answering HTTP 200 with a
-"Rate limit exceeded" bizCode. A limited request pauses every worker, backs
-off exponentially with jitter (2s doubling, capped at 30s, up to 6 attempts)
-and retries on a new proxy session, which on Apify datacenter proxies means a
-new IP. Retries stop 60s before the run's timeout (`ACTOR_TIMEOUT_AT`), so a
+"Rate limit exceeded" bizCode. Requests start at most every 200ms across all
+workers. A limit pauses every worker under one shared backoff (2s doubling
+with jitter, capped at 30s, reset by the first success), and each limited
+request retries, up to 6 attempts, on a new proxy session, which on Apify
+datacenter proxies means a new IP. Retries stop 60s before the run's timeout (`ACTOR_TIMEOUT_AT`), so a
 run that stays limited still returns its priced rows; the rest carry `error`.
 
 ### `events`

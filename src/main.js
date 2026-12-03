@@ -25,8 +25,8 @@ await Actor.main(async () => {
   const maxConcurrency = Number.isInteger(input.maxConcurrency) ? input.maxConcurrency : 5;
   const proxyInput = normalizeProxyConfiguration(input.proxyConfiguration ?? DEFAULT_PROXY_CONFIGURATION);
   const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
-  // A run killed at its timeout returns nothing, so retries stop early enough
-  // to push the dataset and OUTPUT.
+  // Apify kills the container at timeoutAt, and rows are pushed only after
+  // every fetch settles, so a run still retrying then pushes nothing.
   const timeoutAt = Actor.getEnv().timeoutAt;
   const deadline = timeoutAt ? timeoutAt.getTime() - DEADLINE_MARGIN_MS : null;
 

@@ -24,17 +24,27 @@ export const SITE_REFERER = 'https://www.sportybet.com/ng/sport/football';
 
 const MAX_ATTEMPTS = 6;
 const RETRY_BASE_DELAY_MS = 600;
-// Apify's rate-limit guidance: wait a random time in [delay, 2 * delay] and
-// double the delay on each repeat.
 const RATE_LIMIT_BASE_DELAY_MS = 2000;
 const RATE_LIMIT_MAX_DELAY_MS = 30000;
 // SportyBet answers 200 with a bizCode envelope rather than an HTTP error, so
 // success is a bizCode check, not a status check.
 const BIZ_CODE_OK = 10000;
 
-// Shared by every in-flight request: SportyBet warns that requests made while
-// limited extend the block, so one limited request holds back all workers.
+// Workers waiting out a pause all wake at the same instant.
+const MIN_REQUEST_INTERVAL_MS = 200;
+
+// Module-level, so every worker in the run reads the same values. SportyBet
+// extends a block for any request made while limited, not only for the one
+// that was refused.
 let pausedUntil = 0;
+let rateLimitStreak = 0;
+let nextStartAt = 0;
+
+export function resetThrottle() {
+  pausedUntil = 0;
+  rateLimitStreak = 0;
+  nextStartAt = 0;
+}
 
 export class SportyBetApiError extends Error {
   constructor(message, { statusCode, bizCode, path, rateLimited = false } = {}) {
@@ -79,8 +89,7 @@ function proxySessionId(sessionId, rotation) {
  * of work (a fixture's index lookup and its odds fetch) leave from the same IP,
  * which is what a rate limiter expects to see.
  *
- * `deadline` (epoch millis) stops retrying once a wait would outlast it, so a
- * run that stays limited still finishes and returns what it priced.
+ * `deadline` is epoch millis; no retry wait may end past it.
  */
 export async function apiGet(path, options = {}) {
   const {
@@ -101,6 +110,10 @@ export async function apiGet(path, options = {}) {
       }
       await wait(pause);
     }
+
+    const slot = Math.max(Date.now(), nextStartAt);
+    nextStartAt = slot + MIN_REQUEST_INTERVAL_MS;
+    if (slot > Date.now()) await wait(slot - Date.now());
 
     const proxySession = proxySessionId(sessionId, rateLimitHits);
     const proxyUrl = proxyConfiguration?.newUrl
@@ -153,6 +166,7 @@ export async function apiGet(path, options = {}) {
             if (!rejection.rateLimited) throw rejection;
             lastError = rejection;
           } else {
+            rateLimitStreak = 0;
             return payload.data;
           }
         }
@@ -167,15 +181,18 @@ export async function apiGet(path, options = {}) {
 
     if (attempt === MAX_ATTEMPTS - 1) break;
 
-    const delay = lastError?.rateLimited
-      ? rateLimitDelayMs(rateLimitHits)
-      : RETRY_BASE_DELAY_MS * (attempt + 1);
-    if (deadline !== null && Date.now() + delay > deadline) break;
-
     if (lastError?.rateLimited) {
       rateLimitHits += 1;
-      pausedUntil = Math.max(pausedUntil, Date.now() + delay);
+      // Requests already in flight when the limit hit come back limited too, so
+      // an existing pause means this one belongs to the same episode. The
+      // deadline is checked against the pause at the top of the loop.
+      if (pausedUntil <= Date.now()) {
+        pausedUntil = Date.now() + rateLimitDelayMs(rateLimitStreak);
+        rateLimitStreak += 1;
+      }
     } else {
+      const delay = RETRY_BASE_DELAY_MS * (attempt + 1);
+      if (deadline !== null && Date.now() + delay > deadline) break;
       await wait(delay);
     }
   }
