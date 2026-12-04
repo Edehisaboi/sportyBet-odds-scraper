@@ -82,8 +82,9 @@ export function rateLimitDelayMs(hit, random = Math.random) {
   return Math.round(delay * (1 + random()));
 }
 
-// Apify datacenter proxies pin a session id to one IP for 26 hours, so a
-// limited request only reaches a fresh IP under a new session id.
+// Apify proxies pin a session id to one IP (datacenter for 26 hours), so a
+// retry only reaches a fresh IP under a new session id. Residential peers drop
+// mid-handshake often enough that every failed attempt needs a new one.
 function proxySessionId(sessionId, rotation) {
   if (!sessionId) return undefined;
   // Apify proxy session ids must match /^[\w.~]+$/, so hyphens and colons --
@@ -126,7 +127,7 @@ export async function apiGet(path, options = {}) {
     nextStartAt = slot + requestInterval;
     if (slot > Date.now()) await wait(slot - Date.now());
 
-    const proxySession = proxySessionId(sessionId, rateLimitHits);
+    const proxySession = proxySessionId(sessionId, rateLimitHits + failures);
     const proxyUrl = proxyConfiguration?.newUrl
       ? await proxyConfiguration.newUrl(proxySession)
       : undefined;

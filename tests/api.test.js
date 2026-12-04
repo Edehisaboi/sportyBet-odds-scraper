@@ -109,3 +109,19 @@ test('a rate-limit episode widens the spacing between later requests', async () 
   // Unthrottled spacing is 200ms; one episode doubles it to 400ms.
   assert.ok(waits.at(-1) > 300, `waits ${waits}`);
 });
+
+test('a network failure retries on a fresh proxy session', async () => {
+  const calls = [];
+  const request = async ({ proxyUrl }) => {
+    calls.push(proxyUrl);
+    if (calls.length === 1) throw new Error('Client network socket disconnected before secure TLS connection was established');
+    return { statusCode: 200, body: OK };
+  };
+
+  const data = await apiGet('factsCenter/event?eventId=sr:match:9', {
+    sessionId: 'sr:match:9', proxyConfiguration, request, wait: noWait,
+  });
+
+  assert.deepEqual(data, { ok: true });
+  assert.deepEqual(calls, ['http://sb_srmatch9@proxy', 'http://sb_srmatch9_r1@proxy']);
+});
