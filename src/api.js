@@ -23,6 +23,9 @@ export const API_BASE = 'https://www.sportybet.com/api/ng';
 export const SITE_REFERER = 'https://www.sportybet.com/ng/sport/football';
 
 const MAX_ATTEMPTS = 6;
+// Counted apart from MAX_ATTEMPTS: a limit is SportyBet asking us to wait, not
+// the request failing, and the run deadline bounds the waiting anyway.
+const MAX_RATE_LIMIT_HITS = 15;
 const RETRY_BASE_DELAY_MS = 600;
 const RATE_LIMIT_BASE_DELAY_MS = 2000;
 const RATE_LIMIT_MAX_DELAY_MS = 30000;
@@ -32,6 +35,11 @@ const BIZ_CODE_OK = 10000;
 
 // Workers waiting out a pause all wake at the same instant.
 const MIN_REQUEST_INTERVAL_MS = 200;
+// A pause alone does not help: resuming at the pace that tripped the limit
+// trips it again within seconds. Each episode doubles the spacing, and
+// successes slowly earn it back.
+const MAX_REQUEST_INTERVAL_MS = 4000;
+const INTERVAL_RECOVERY = 0.95;
 
 // Module-level, so every worker in the run reads the same values. SportyBet
 // extends a block for any request made while limited, not only for the one
@@ -39,11 +47,13 @@ const MIN_REQUEST_INTERVAL_MS = 200;
 let pausedUntil = 0;
 let rateLimitStreak = 0;
 let nextStartAt = 0;
+let requestInterval = MIN_REQUEST_INTERVAL_MS;
 
 export function resetThrottle() {
   pausedUntil = 0;
   rateLimitStreak = 0;
   nextStartAt = 0;
+  requestInterval = MIN_REQUEST_INTERVAL_MS;
 }
 
 export class SportyBetApiError extends Error {
@@ -100,8 +110,9 @@ export async function apiGet(path, options = {}) {
 
   let lastError = null;
   let rateLimitHits = 0;
+  let failures = 0;
 
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+  for (;;) {
     const pause = pausedUntil - Date.now();
     if (pause > 0) {
       if (deadline !== null && pausedUntil > deadline) {
@@ -112,7 +123,7 @@ export async function apiGet(path, options = {}) {
     }
 
     const slot = Math.max(Date.now(), nextStartAt);
-    nextStartAt = slot + MIN_REQUEST_INTERVAL_MS;
+    nextStartAt = slot + requestInterval;
     if (slot > Date.now()) await wait(slot - Date.now());
 
     const proxySession = proxySessionId(sessionId, rateLimitHits);
@@ -167,6 +178,7 @@ export async function apiGet(path, options = {}) {
             lastError = rejection;
           } else {
             rateLimitStreak = 0;
+            requestInterval = Math.max(MIN_REQUEST_INTERVAL_MS, requestInterval * INTERVAL_RECOVERY);
             return payload.data;
           }
         }
@@ -179,19 +191,21 @@ export async function apiGet(path, options = {}) {
       lastError = error;
     }
 
-    if (attempt === MAX_ATTEMPTS - 1) break;
-
     if (lastError?.rateLimited) {
       rateLimitHits += 1;
+      if (rateLimitHits > MAX_RATE_LIMIT_HITS) break;
       // Requests already in flight when the limit hit come back limited too, so
       // an existing pause means this one belongs to the same episode. The
       // deadline is checked against the pause at the top of the loop.
       if (pausedUntil <= Date.now()) {
         pausedUntil = Date.now() + rateLimitDelayMs(rateLimitStreak);
         rateLimitStreak += 1;
+        requestInterval = Math.min(requestInterval * 2, MAX_REQUEST_INTERVAL_MS);
       }
     } else {
-      const delay = RETRY_BASE_DELAY_MS * (attempt + 1);
+      failures += 1;
+      if (failures >= MAX_ATTEMPTS) break;
+      const delay = RETRY_BASE_DELAY_MS * failures;
       if (deadline !== null && Date.now() + delay > deadline) break;
       await wait(delay);
     }

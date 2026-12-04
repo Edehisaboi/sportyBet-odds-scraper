@@ -89,3 +89,23 @@ test('retrying stops at the deadline and surfaces the rate limit', async () => {
   );
   assert.equal(calls.length, 1);
 });
+
+test('rate limits have their own budget, beyond the general attempt limit', async () => {
+  const { calls, request } = scripted([...Array(8).fill(RATE_LIMITED), OK]);
+
+  const data = await apiGet('factsCenter/event?eventId=sr:match:6', { request, wait: noWait });
+
+  assert.deepEqual(data, { ok: true });
+  assert.equal(calls.length, 9);
+});
+
+test('a rate-limit episode widens the spacing between later requests', async () => {
+  const waits = [];
+  const wait = async (ms) => { waits.push(ms); };
+
+  await apiGet('factsCenter/event?eventId=sr:match:7', { request: scripted([RATE_LIMITED, OK]).request, wait });
+  await apiGet('factsCenter/event?eventId=sr:match:8', { request: scripted([OK]).request, wait });
+
+  // Unthrottled spacing is 200ms; one episode doubles it to 400ms.
+  assert.ok(waits.at(-1) > 300, `waits ${waits}`);
+});
