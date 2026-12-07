@@ -22,7 +22,7 @@ const DEADLINE_MARGIN_MS = 60_000;
 await Actor.main(async () => {
   const input = (await Actor.getInput()) ?? {};
   const mode = resolveMode(input);
-  const maxConcurrency = Number.isInteger(input.maxConcurrency) ? input.maxConcurrency : 5;
+  const maxConcurrency = Number.isInteger(input.maxConcurrency) ? input.maxConcurrency : 20;
   const proxyInput = normalizeProxyConfiguration(input.proxyConfiguration ?? DEFAULT_PROXY_CONFIGURATION);
   const proxyConfiguration = await Actor.createProxyConfiguration(proxyInput);
   // Apify kills the container at timeoutAt, and rows are pushed only after

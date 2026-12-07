@@ -54,7 +54,7 @@
       "title": "Max concurrency",
       "type": "integer",
       "description": "Parallel event fetches. Each matched fixture costs one request.",
-      "default": 5,
+      "default": 15,
       "minimum": 1,
       "maximum": 25
     },

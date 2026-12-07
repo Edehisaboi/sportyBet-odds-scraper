@@ -174,6 +174,28 @@ test('fetchEventIndex looks past one empty page and stops after confirmation', a
   assert.deepEqual(index.events.map((item) => item.eventId), ['sr:match:1', 'sr:match:2']);
 });
 
+test('fetchEventIndex requests pages concurrently but stops in page order', async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const pages = [eventPage(2, 'sr:match:1'), {}, {}, eventPage(2, 'sr:match:9')];
+
+  const index = await fetchEventIndex({
+    maxPages: pages.length,
+    pageConcurrency: 4,
+    fetchPage: async ({ pageNum }) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return pages[pageNum - 1];
+    },
+  });
+
+  assert.equal(peak, 4);
+  // Page 4 arrived in the same batch, but sits past the confirmed stop.
+  assert.deepEqual(index.events.map((item) => item.eventId), ['sr:match:1']);
+});
+
 test('fetchEventIndex keeps walking until a pass finds nothing new', async () => {
   // The feed hands out a different slice each time, which is what the real one
   // does: no single walk sees the whole slate.

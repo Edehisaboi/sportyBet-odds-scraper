@@ -46,7 +46,7 @@ Prices a named list of fixtures.
       "kickoff": "2026-08-28T19:00:00Z"
     }
   ],
-  "maxConcurrency": 5
+  "maxConcurrency": 20
 }
 ```
 

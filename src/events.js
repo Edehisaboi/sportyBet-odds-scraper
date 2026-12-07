@@ -20,6 +20,10 @@ import { canonicalName, logInfo, logWarning } from './util.js';
 // so a page holds 40-100 events. This is a stop, not an expectation.
 const MAX_PAGES = 60;
 const EMPTY_PAGE_STOP_COUNT = 2;
+// Pages are addressed by number, so a pass can request several at once. Over a
+// residential peer each page takes ~4s, and a 20-page pass walked one at a time
+// was most of a run's index time.
+const PAGE_CONCURRENCY = 8;
 
 // One walk of the pages does not see the whole slate. `pcUpcomingEvents` is
 // served from replicas that disagree about how much data exists -- consecutive
@@ -91,6 +95,7 @@ async function walkPages(byEventId, { sessionId, ...options }) {
     sportId = SPORT_ID,
     maxPages = MAX_PAGES,
     emptyPageStopCount = EMPTY_PAGE_STOP_COUNT,
+    pageConcurrency = PAGE_CONCURRENCY,
     fetchPage = fetchUpcomingPage,
     log,
   } = options;
@@ -98,35 +103,47 @@ async function walkPages(byEventId, { sessionId, ...options }) {
   let consecutiveEmptyPages = 0;
   let totalNum = null;
 
-  for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
-    let page;
-    try {
-      page = await fetchPage({ sportId, pageNum }, { ...options, sessionId });
-    } catch (error) {
-      logWarning(log, `Upcoming index page ${pageNum} failed`, { message: error.message });
-      error.pageNum = pageNum;
+  for (let first = 1; first <= maxPages; first += pageConcurrency) {
+    const pageNums = [];
+    for (let pageNum = first; pageNum < first + pageConcurrency && pageNum <= maxPages; pageNum += 1) {
+      pageNums.push(pageNum);
+    }
+    // Settled, not raced: a rejection must not leave sibling pages retrying in
+    // the background while the run moves on.
+    const settled = await Promise.allSettled(
+      pageNums.map((pageNum) => fetchPage({ sportId, pageNum }, { ...options, sessionId })),
+    );
+    const failedAt = settled.findIndex((outcome) => outcome.status === 'rejected');
+    if (failedAt !== -1) {
+      const error = settled[failedAt].reason;
+      logWarning(log, `Upcoming index page ${pageNums[failedAt]} failed`, { message: error.message });
+      error.pageNum = pageNums[failedAt];
       throw error;
     }
 
-    pagesFetched += 1;
-    const reported = Number(page?.totalNum);
-    // The largest any replica claims, not the first. The first page's figure is
-    // routinely the smallest of the three on offer, and measuring the shortfall
-    // against it understated a 578-event gap as 211.
-    if (Number.isFinite(reported) && (totalNum === null || reported > totalNum)) {
-      totalNum = reported;
-    }
+    // Taken in page order, so the empty-page stop means what it did when pages
+    // were fetched one at a time; anything fetched past it is dropped.
+    for (const { value: page } of settled) {
+      pagesFetched += 1;
+      const reported = Number(page?.totalNum);
+      // The largest any replica claims, not the first. The first page's figure is
+      // routinely the smallest of the three on offer, and measuring the shortfall
+      // against it understated a 578-event gap as 211.
+      if (Number.isFinite(reported) && (totalNum === null || reported > totalNum)) {
+        totalNum = reported;
+      }
 
-    const events = flattenPage(page);
-    if (!events.length) {
-      consecutiveEmptyPages += 1;
-      if (consecutiveEmptyPages >= emptyPageStopCount) break;
-      continue;
-    }
-    consecutiveEmptyPages = 0;
+      const events = flattenPage(page);
+      if (!events.length) {
+        consecutiveEmptyPages += 1;
+        if (consecutiveEmptyPages >= emptyPageStopCount) return { pagesFetched, totalNum };
+        continue;
+      }
+      consecutiveEmptyPages = 0;
 
-    for (const event of events) {
-      if (event.eventId) byEventId.set(event.eventId, event);
+      for (const event of events) {
+        if (event.eventId) byEventId.set(event.eventId, event);
+      }
     }
   }
 
